@@ -1,0 +1,60 @@
+name: Build kkRepo 1.5.2 for Armv8.0
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - name: Build ARM64 Native Image from upstream v1.5.2
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          mkdir -p src dist
+          curl --fail --location --retry 3 \
+            https://codeload.github.com/klboke/kkRepo/tar.gz/a2c3a9a8563ffacb0b6a118ffa759543a3b2c3a3 \
+            | tar -xz --strip-components=1 -C src
+          cd src
+          python3 - <<'PY'
+          from pathlib import Path
+          pom = Path("server/pom.xml")
+          text = pom.read_text()
+          marker = "</builder>"
+          assert text.count(marker) == 1 and "BP_NATIVE_IMAGE_BUILD_ARGUMENTS" not in text
+          extra = (
+              "\n            <env>"
+              "\n              <BP_NATIVE_IMAGE_BUILD_ARGUMENTS>-march=compatibility -J-Xmx10g</BP_NATIVE_IMAGE_BUILD_ARGUMENTS>"
+              "\n            </env>"
+          )
+          pom.write_text(text.replace(marker, marker + extra))
+          PY
+          tag='kkrepo-lab:1.5.2-native-armv8'
+          bash scripts/build-docker-image.sh --native "$tag" 2>&1 | tee ../build.log
+          grep -F 'target machine: compatibility' ../build.log
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$tag")" = linux/arm64
+          cp LICENSE ../dist/kkrepo-LICENSE
+          cd ../dist
+          archive='kkrepo-1.5.2-arm64-armv8-native.tar.gz'
+          docker save "$tag" | gzip -1 > "$archive"
+          sha256sum "$archive" > "$archive.sha256"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: kkrepo-1.5.2-arm64-armv8-native
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
